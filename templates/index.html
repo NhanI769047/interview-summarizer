@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Interview Summarizer</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Interview Summarizer</h1>
+    <div id="controls">
+      <button id="btn-start" onclick="startSession()">Start Recording</button>
+      <button id="btn-stop" onclick="stopSession()" disabled>Stop &amp; Summarize</button>
+      <span id="status-badge" class="badge badge-idle">Idle</span>
+      <span id="loopback-warn" class="warn hidden">⚠ System audio not captured — mic only</span>
+    </div>
+  </header>
+
+  <main>
+    <section id="panel-transcript">
+      <h2>Live Transcript</h2>
+      <div id="transcript-box"></div>
+    </section>
+
+    <section id="panel-summary">
+      <h2>Candidate Summary</h2>
+      <div id="summary-box">
+        <p class="placeholder">Summary will appear here after you click Stop.</p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let eventSource = null;
+
+    function setStatus(text, cls) {
+      const badge = document.getElementById('status-badge');
+      badge.textContent = text;
+      badge.className = 'badge ' + cls;
+    }
+
+    function startSession() {
+      fetch('/start', { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+          if (data.status === 'started' || data.status === 'already_running') {
+            document.getElementById('btn-start').disabled = true;
+            document.getElementById('btn-stop').disabled = false;
+            setStatus('Recording', 'badge-recording');
+            if (data.loopback_available === false) {
+              document.getElementById('loopback-warn').classList.remove('hidden');
+            }
+            startStream();
+          }
+        })
+        .catch(e => setStatus('Error: ' + e, 'badge-error'));
+    }
+
+    function startStream() {
+      const box = document.getElementById('transcript-box');
+      eventSource = new EventSource('/stream');
+      eventSource.onmessage = function(e) {
+        const payload = JSON.parse(e.data);
+        if (payload.done) { eventSource.close(); return; }
+        const p = document.createElement('p');
+        p.textContent = payload.line;
+        box.appendChild(p);
+        box.scrollTop = box.scrollHeight;
+      };
+    }
+
+    function stopSession() {
+      document.getElementById('btn-stop').disabled = true;
+      setStatus('Summarizing…', 'badge-working');
+      fetch('/stop', { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+          if (eventSource) eventSource.close();
+          setStatus('Done', 'badge-done');
+          document.getElementById('btn-start').disabled = false;
+          renderSummary(data.summary, data.saved_to);
+        })
+        .catch(e => setStatus('Error: ' + e, 'badge-error'));
+    }
+
+    function renderSummary(summary, savedTo) {
+      const box = document.getElementById('summary-box');
+      const labels = {
+        professional_experience: 'Professional Experience',
+        education: 'Education',
+        motivation: 'Motivation',
+        reason_for_leaving: 'Reason for Leaving',
+        notice_period: 'Notice Period',
+        salary_expectation: 'Salary Expectation',
+        key_strengths: 'Key Strengths',
+        red_flags: 'Red Flags',
+        overall_impression: 'Overall Impression',
+      };
+
+      if (summary.error) {
+        box.innerHTML = `<p class="error">Claude API error: ${summary.error}</p>
+          <pre class="raw-transcript">${summary.raw_transcript || ''}</pre>`;
+        return;
+      }
+
+      let html = '';
+      for (const [key, label] of Object.entries(labels)) {
+        const val = summary[key] || 'Not discussed';
+        html += `<div class="summary-field">
+          <div class="field-label">${label}</div>
+          <div class="field-value">${val}</div>
+        </div>`;
+      }
+      if (savedTo) {
+        html += `<p class="saved-note">Saved to: ${savedTo}</p>`;
+      }
+      box.innerHTML = html;
+    }
+  </script>
+</body>
+</html>
