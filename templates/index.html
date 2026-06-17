@@ -13,7 +13,6 @@
       <button id="btn-start" onclick="startSession()">Start Recording</button>
       <button id="btn-stop" onclick="stopSession()" disabled>Stop &amp; Summarize</button>
       <span id="status-badge" class="badge badge-idle">Idle</span>
-      <span id="loopback-warn" class="warn hidden">⚠ System audio not captured — mic only</span>
     </div>
   </header>
 
@@ -33,6 +32,12 @@
 
   <script>
     let eventSource = null;
+    let audioContext = null;
+    let mediaStream = null;
+    let scriptProcessor = null;
+    let sampleBuffer = [];
+    const TARGET_SAMPLE_RATE = 16000;
+    const CHUNK_SAMPLES = TARGET_SAMPLE_RATE * 5; // 5-second chunks
 
     function setStatus(text, cls) {
       const badge = document.getElementById('status-badge');
@@ -40,21 +45,76 @@
       badge.className = 'badge ' + cls;
     }
 
-    function startSession() {
-      fetch('/start', { method: 'POST' })
-        .then(r => r.json())
-        .then(data => {
-          if (data.status === 'started' || data.status === 'already_running') {
-            document.getElementById('btn-start').disabled = true;
-            document.getElementById('btn-stop').disabled = false;
-            setStatus('Recording', 'badge-recording');
-            if (data.loopback_available === false) {
-              document.getElementById('loopback-warn').classList.remove('hidden');
-            }
-            startStream();
-          }
-        })
-        .catch(e => setStatus('Error: ' + e, 'badge-error'));
+    async function startSession() {
+      document.getElementById('btn-start').disabled = true;
+      setStatus('Requesting mic…', 'badge-working');
+
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      } catch (e) {
+        setStatus('Mic denied', 'badge-error');
+        document.getElementById('btn-start').disabled = false;
+        return;
+      }
+
+      // Notify server
+      const res = await fetch('/start', { method: 'POST' });
+      const data = await res.json();
+      if (data.status !== 'started' && data.status !== 'already_running') {
+        setStatus('Server error', 'badge-error');
+        mediaStream.getTracks().forEach(t => t.stop());
+        document.getElementById('btn-start').disabled = false;
+        return;
+      }
+
+      // Set up Web Audio capture
+      audioContext = new AudioContext();
+      const source = audioContext.createMediaStreamSource(mediaStream);
+
+      // Resample to 16 kHz via offline context per chunk
+      scriptProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+      scriptProcessor.onaudioprocess = (e) => {
+        const inputData = e.inputBuffer.getChannelData(0);
+        sampleBuffer.push(...inputData);
+        flushChunks();
+      };
+      source.connect(scriptProcessor);
+      scriptProcessor.connect(audioContext.destination);
+
+      document.getElementById('btn-stop').disabled = false;
+      setStatus('Recording', 'badge-recording');
+      startStream();
+    }
+
+    function resampleTo16k(samples, fromRate) {
+      if (fromRate === TARGET_SAMPLE_RATE) return samples;
+      const ratio = fromRate / TARGET_SAMPLE_RATE;
+      const outLen = Math.round(samples.length / ratio);
+      const out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        out[i] = samples[Math.min(Math.round(i * ratio), samples.length - 1)];
+      }
+      return out;
+    }
+
+    function flushChunks(force = false) {
+      const nativeRate = audioContext ? audioContext.sampleRate : TARGET_SAMPLE_RATE;
+      const nativeChunk = Math.round(CHUNK_SAMPLES * (nativeRate / TARGET_SAMPLE_RATE));
+
+      while (sampleBuffer.length >= nativeChunk || (force && sampleBuffer.length > 0)) {
+        const slice = sampleBuffer.splice(0, force ? sampleBuffer.length : nativeChunk);
+        const resampled = resampleTo16k(new Float32Array(slice), nativeRate);
+        sendChunk(resampled);
+        if (force) break;
+      }
+    }
+
+    function sendChunk(float32Array) {
+      fetch('/upload-chunk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: float32Array.buffer,
+      }).catch(() => {}); // fire and forget
     }
 
     function startStream() {
@@ -70,16 +130,29 @@
       };
     }
 
-    function stopSession() {
+    async function stopSession() {
       document.getElementById('btn-stop').disabled = true;
       setStatus('Summarizing…', 'badge-working');
+
+      // Flush remaining audio
+      flushChunks(true);
+
+      // Stop mic
+      if (scriptProcessor) { scriptProcessor.disconnect(); scriptProcessor = null; }
+      if (audioContext) { await audioContext.close(); audioContext = null; }
+      if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+      sampleBuffer = [];
+
+      // Small delay so last chunk reaches server before /stop
+      await new Promise(r => setTimeout(r, 600));
+
       fetch('/stop', { method: 'POST' })
         .then(r => r.json())
         .then(data => {
           if (eventSource) eventSource.close();
           setStatus('Done', 'badge-done');
           document.getElementById('btn-start').disabled = false;
-          renderSummary(data.summary, data.saved_to);
+          renderSummary(data.summary);
         })
         .catch(e => setStatus('Error: ' + e, 'badge-error'));
     }
@@ -90,7 +163,7 @@
       return d.innerHTML;
     }
 
-    function renderSummary(summary, savedTo) {
+    function renderSummary(summary) {
       const box = document.getElementById('summary-box');
       const labels = {
         professional_experience: 'Professional Experience',
@@ -105,7 +178,7 @@
       };
 
       if (summary.error) {
-        box.innerHTML = `<p class="error">Claude API error: ${esc(summary.error)}</p>
+        box.innerHTML = `<p class="error">Error: ${esc(summary.error)}</p>
           <pre class="raw-transcript">${esc(summary.raw_transcript || '')}</pre>`;
         return;
       }
@@ -117,9 +190,6 @@
           <div class="field-label">${esc(label)}</div>
           <div class="field-value">${esc(val)}</div>
         </div>`;
-      }
-      if (savedTo) {
-        html += `<p class="saved-note">Saved to: ${esc(savedTo)}</p>`;
       }
       box.innerHTML = html;
     }

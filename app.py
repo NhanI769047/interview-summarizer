@@ -1,15 +1,12 @@
 import os
 import json
-import time
 from datetime import datetime
-from pathlib import Path
-from flask import Flask, Response, jsonify, render_template, stream_with_context
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
 import audio as audio_mod
 from audio import AudioCapture
 import transcriber as transcript_mod
 from transcriber import Transcriber
-from summarizer import summarize
 
 audio_capture = AudioCapture()
 transcriber = Transcriber()
@@ -37,11 +34,14 @@ def create_app(testing=False):
         audio_capture.start()
         transcriber.start()
         _session_active = True
-        loopback = bool(getattr(audio_capture, "loopback_available", False))
-        return jsonify({
-            "status": "started",
-            "loopback_available": loopback,
-        })
+        return jsonify({"status": "started"})
+
+    @app.route("/upload-chunk", methods=["POST"])
+    def upload_chunk():
+        if not _session_active:
+            return jsonify({"status": "not_recording"}), 400
+        audio_mod.receive_chunk(request.data)
+        return jsonify({"status": "ok"})
 
     @app.route("/stream")
     def stream():
@@ -55,7 +55,6 @@ def create_app(testing=False):
                 while sent < len(lines):
                     yield f"data: {json.dumps({'line': lines[sent]})}\n\n"
                     sent += 1
-            # Flush any remaining lines after stop
             lines = transcript_mod.get_transcript()
             while sent < len(lines):
                 yield f"data: {json.dumps({'line': lines[sent]})}\n\n"
@@ -80,27 +79,16 @@ def create_app(testing=False):
 
         lines = transcript_mod.get_transcript()
         full_transcript = "\n".join(lines)
+        from summarizer import summarize
         summary = summarize(full_transcript)
 
-        # Save to file
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_path = Path.home() / f"interview_{ts}.txt"
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write("=== TRANSCRIPT ===\n\n")
-            f.write(full_transcript)
-            f.write("\n\n=== SUMMARY ===\n\n")
-            f.write(json.dumps(summary, indent=2, ensure_ascii=False))
-
         transcript_mod.clear_transcript()
-        return jsonify({"summary": summary, "saved_to": str(out_path)})
+        return jsonify({"summary": summary})
 
     return app
 
 
 if __name__ == "__main__":
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise SystemExit("ERROR: ANTHROPIC_API_KEY environment variable is not set.")
     app = create_app()
     print("Interview Summarizer running at http://localhost:5000")
     app.run(host="0.0.0.0", port=5000, threaded=True)

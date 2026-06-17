@@ -1,6 +1,6 @@
 faster-whisper==1.1.1
-sounddevice==0.5.1
 numpy>=2.0,<3.0
-anthropic>=0.109.2
+groq>=1.0
 flask>=3.0.3
+gunicorn>=21.2
 pytest>=8.0

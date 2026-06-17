@@ -1,8 +1,8 @@
 import json
 import os
-import anthropic
+from groq import Groq
 
-client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 
 SUMMARY_FIELDS = [
     "professional_experience",
@@ -33,21 +33,20 @@ Return only the JSON object — no markdown, no explanation."""
 
 
 def summarize(transcript: str) -> dict:
-    """Send transcript to Claude and return structured summary dict."""
+    """Send transcript to Groq (free) and return structured summary dict."""
     try:
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
+        response = client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
             max_tokens=2048,
-            system=_SYSTEM_PROMPT,
             messages=[
+                {"role": "system", "content": _SYSTEM_PROMPT},
                 {
                     "role": "user",
                     "content": f"Please summarize this interview transcript:\n\n{transcript}",
-                }
+                },
             ],
         )
-        raw = response.content[0].text.strip()
-        # Strip markdown code fences if Claude wraps with them
+        raw = response.choices[0].message.content.strip()
         if raw.startswith("```"):
             raw = raw.split("```")[1]
             if raw.startswith("json"):
