@@ -84,6 +84,12 @@
         .catch(e => setStatus('Error: ' + e, 'badge-error'));
     }
 
+    function esc(str) {
+      const d = document.createElement('div');
+      d.textContent = String(str);
+      return d.innerHTML;
+    }
+
     function renderSummary(summary, savedTo) {
       const box = document.getElementById('summary-box');
       const labels = {
@@ -99,8 +105,8 @@
       };
 
       if (summary.error) {
-        box.innerHTML = `<p class="error">Claude API error: ${summary.error}</p>
-          <pre class="raw-transcript">${summary.raw_transcript || ''}</pre>`;
+        box.innerHTML = `<p class="error">Claude API error: ${esc(summary.error)}</p>
+          <pre class="raw-transcript">${esc(summary.raw_transcript || '')}</pre>`;
         return;
       }
 
@@ -108,12 +114,12 @@
       for (const [key, label] of Object.entries(labels)) {
         const val = summary[key] || 'Not discussed';
         html += `<div class="summary-field">
-          <div class="field-label">${label}</div>
-          <div class="field-value">${val}</div>
+          <div class="field-label">${esc(label)}</div>
+          <div class="field-value">${esc(val)}</div>
         </div>`;
       }
       if (savedTo) {
-        html += `<p class="saved-note">Saved to: ${savedTo}</p>`;
+        html += `<p class="saved-note">Saved to: ${esc(savedTo)}</p>`;
       }
       box.innerHTML = html;
     }
